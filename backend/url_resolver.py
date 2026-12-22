@@ -21,7 +21,12 @@ ALLOWED_HOSTS = frozenset({
 SHORT_HOSTS = frozenset({"vt.tiktok.com", "vm.tiktok.com"})
 MAX_REDIRECTS = 5
 
-_MEDIA_PATH_RE = re.compile(r"/(video|photo)/(\d+)(?:/|$)")
+_MEDIA_PATH_RE = re.compile(r"/(video|photo|v)/(\d+)(?:\.html)?(?:/|$)")
+_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
 
 
 class InvalidTikTokURLError(ValueError):
@@ -63,9 +68,11 @@ def _follow_redirect(url: str, timeout: float) -> str:
             follow_redirects=True,
             max_redirects=MAX_REDIRECTS,
             timeout=timeout,
+            headers={"User-Agent": _USER_AGENT},
         ) as client:
             response = client.head(url)
-            if response.status_code == 405:
+            head_url = str(response.url)
+            if response.status_code == 405 or not _MEDIA_PATH_RE.search(urlparse(head_url).path):
                 response = client.get(url)
             return str(response.url)
     except InvalidTikTokURLError:
@@ -83,17 +90,18 @@ def resolve_tiktok_url(url: str, timeout: float = 10.0) -> dict:
     cleaned, host, path = _validate_url(url)
 
     resolved_url = cleaned
-    if host in SHORT_HOSTS:
+    if host in SHORT_HOSTS or path.startswith("/t/"):
         resolved_url = _follow_redirect(cleaned, timeout=timeout)
         resolved_url, _, path = _validate_url(resolved_url)
 
     match = _MEDIA_PATH_RE.search(path)
     if not match:
         raise InvalidTikTokURLError(
-            "TikTok URL does not contain a valid /video/<id> or /photo/<id> path."
+            "TikTok URL does not contain a valid /video/<id>, /photo/<id>, or /v/<id> path."
         )
 
-    kind, media_id = match.group(1), match.group(2)
+    raw_kind, media_id = match.group(1), match.group(2)
+    kind = "video" if raw_kind == "v" else raw_kind
     return {
         "resolved_url": resolved_url,
         "media_id": media_id,

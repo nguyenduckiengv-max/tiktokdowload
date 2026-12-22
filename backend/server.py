@@ -37,6 +37,7 @@ ALLOWED_DOWNLOAD_DOMAINS = (
     "ibytedtos.com",
     "ibyteimg.com",
     "ttwstatic.com",
+    "tikwm.com",
 )
 TIKTOK_PAGE_HOSTS = {
     "tiktok.com",

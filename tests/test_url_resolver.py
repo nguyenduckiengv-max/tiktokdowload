@@ -70,8 +70,45 @@ class TestResolveTikTokURL(unittest.TestCase):
             follow_redirects=True,
             max_redirects=MAX_REDIRECTS,
             timeout=7.5,
+            headers={"User-Agent": url_resolver._USER_AGENT},
         )
         client.head.assert_called_once_with("https://vt.tiktok.com/ZS1234567/")
+
+    def test_www_t_short_link_and_head_without_media_fallback_to_get(self):
+        final = "https://www.tiktok.com/@creator/video/7444555666777888999"
+        mock_httpx, client = _make_mock_httpx(
+            head_response=SimpleNamespace(status_code=200, url="https://www.tiktok.com/t/ZT8123456/"),
+            get_response=SimpleNamespace(status_code=200, url=final),
+        )
+        with patch.object(url_resolver, "httpx", mock_httpx):
+            result = resolve_tiktok_url("https://www.tiktok.com/t/ZT8123456/")
+
+        self.assertEqual(
+            result,
+            {
+                "resolved_url": final,
+                "media_id": "7444555666777888999",
+                "kind": "video",
+            },
+        )
+        client.head.assert_called_once_with("https://www.tiktok.com/t/ZT8123456/")
+        client.get.assert_called_once_with("https://www.tiktok.com/t/ZT8123456/")
+
+    def test_mobile_v_paths_normalized_to_video(self):
+        for url, expected_id in [
+            ("https://m.tiktok.com/v/7555666777888999000", "7555666777888999000"),
+            ("https://m.tiktok.com/v/7555666777888999001.html?u_code=1", "7555666777888999001"),
+        ]:
+            with self.subTest(url=url):
+                result = resolve_tiktok_url(url)
+                self.assertEqual(
+                    result,
+                    {
+                        "resolved_url": url,
+                        "media_id": expected_id,
+                        "kind": "video",
+                    },
+                )
 
     def test_short_link_redirect_vm_405_fallback_to_get(self):
         final = "https://www.tiktok.com/@creator/photo/7333444555666777888"

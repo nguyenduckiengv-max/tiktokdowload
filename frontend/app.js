@@ -162,6 +162,11 @@
         img.alt = `${title} - ảnh ${idx + 1}`;
         img.loading = "lazy";
         img.referrerPolicy = "no-referrer";
+        img.addEventListener("error", () => {
+          if (img.dataset.fallbackUsed) return;
+          img.dataset.fallbackUsed = "1";
+          img.src = buildDownloadUrl("img", imgUrl, `preview-${idx}`);
+        });
         thumbWrap.appendChild(img);
 
         const footer = document.createElement("div");

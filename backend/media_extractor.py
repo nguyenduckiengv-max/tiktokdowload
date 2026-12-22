@@ -1,4 +1,4 @@
-"""TikTok media extractor using httpx (HTML rehydration) and yt-dlp."""
+"""TikTok media extractor using httpx (HTML rehydration + tikwm fallback) and yt-dlp."""
 
 from __future__ import annotations
 
@@ -186,6 +186,24 @@ def _has_video_stream(info: dict[str, Any]) -> bool:
     return _is_http_url(info.get("url"))
 
 
+def _find_item_struct_recursive(node: Any) -> dict[str, Any] | None:
+    if isinstance(node, dict):
+        if isinstance(node.get("itemStruct"), dict) and node["itemStruct"]:
+            return node["itemStruct"]
+        if isinstance(node.get("imagePost"), dict):
+            return node
+        for val in node.values():
+            found = _find_item_struct_recursive(val)
+            if found is not None:
+                return found
+    elif isinstance(node, list):
+        for item in node:
+            found = _find_item_struct_recursive(item)
+            if found is not None:
+                return found
+    return None
+
+
 def _parse_item_struct_from_html(html: str) -> dict[str, Any] | None:
     for match in _REHYDRATION_RE.finditer(html):
         script_id, raw_json = match.group(1), match.group(2).strip()
@@ -199,13 +217,17 @@ def _parse_item_struct_from_html(html: str) -> dict[str, Any] | None:
             continue
 
         if script_id.upper() == "__UNIVERSAL_DATA_FOR_REHYDRATION__":
-            detail = (data.get("__DEFAULT_SCOPE__") or {}).get("webapp.video-detail") or {}
-            status_msg = str(detail.get("statusMsg") or "")
-            if status_msg and any(m in status_msg.lower() for m in _NOT_FOUND_MARKERS):
-                raise MediaNotFoundError(f"Media unavailable or deleted: {status_msg}")
-            item_struct = (detail.get("itemInfo") or {}).get("itemStruct")
-            if isinstance(item_struct, dict) and item_struct:
-                return item_struct
+            scope = data.get("__DEFAULT_SCOPE__") or {}
+            if isinstance(scope, dict):
+                for detail in scope.values():
+                    if not isinstance(detail, dict):
+                        continue
+                    status_msg = str(detail.get("statusMsg") or "")
+                    if status_msg and any(m in status_msg.lower() for m in _NOT_FOUND_MARKERS):
+                        raise MediaNotFoundError(f"Media unavailable or deleted: {status_msg}")
+            found = _find_item_struct_recursive(scope or data)
+            if found is not None:
+                return found
         else:
             item_module = data.get("ItemModule")
             if isinstance(item_module, dict) and item_module:
@@ -271,6 +293,71 @@ def _extract_via_html(resolved_url: str, timeout: float) -> dict[str, Any] | Non
     }
 
 
+def _extract_via_tikwm(resolved_url: str, timeout: float) -> dict[str, Any] | None:
+    if httpx is None:
+        return None
+
+    with httpx.Client(headers=_BROWSER_HEADERS, follow_redirects=True, timeout=timeout) as client:
+        resp = client.get("https://www.tikwm.com/api/", params={"url": resolved_url, "hd": 1})
+
+    if resp.status_code == 404:
+        raise MediaNotFoundError("TikTok media returned HTTP 404.")
+    if resp.status_code >= 400:
+        raise MediaUpstreamError(f"TikTok API fallback returned HTTP {resp.status_code}.")
+
+    try:
+        payload = resp.json()
+    except ValueError:
+        return None
+
+    if not isinstance(payload, dict):
+        return None
+
+    if payload.get("code") != 0:
+        msg = str(payload.get("msg") or "")
+        if msg and any(m in msg.lower() for m in _NOT_FOUND_MARKERS):
+            raise MediaNotFoundError(f"Media unavailable or deleted: {msg}")
+        return None
+
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return None
+
+    title = str(data.get("title") or "tiktok-media").strip() or "tiktok-media"
+    raw_images = data.get("images")
+    images = _dedupe_urls(raw_images) if isinstance(raw_images, list) else []
+
+    music_info = data.get("music_info") if isinstance(data.get("music_info"), dict) else {}
+    music_url = data.get("music") or music_info.get("play")
+    audio_url = music_url if _is_http_url(music_url) else None
+
+    has_video = any(_is_http_url(data.get(k)) for k in ("hdplay", "play", "wmplay"))
+
+    if images:
+        media_type = "slideshow"
+    elif has_video:
+        media_type = "video"
+    elif audio_url:
+        media_type = "audio_only"
+    else:
+        return None
+
+    return {
+        "type": media_type,
+        "title": title,
+        "images": images,
+        "audio_url": audio_url,
+        "error": None,
+    }
+
+
+def _extract_html_or_api(resolved_url: str, timeout: float) -> dict[str, Any] | None:
+    html_result = _extract_via_html(resolved_url, timeout)
+    if html_result is not None:
+        return html_result
+    return _extract_via_tikwm(resolved_url, timeout)
+
+
 def _extract_via_ytdlp(resolved_url: str, timeout: float) -> dict[str, Any]:
     if yt_dlp is None:
         raise MediaUpstreamError(
@@ -326,26 +413,33 @@ def extract_media(resolved_url: str, timeout: float = 15.0) -> dict[str, Any]:
     is_photo = "/photo/" in resolved_url
     try:
         if is_photo and httpx is not None:
-            html_result = _extract_via_html(resolved_url, timeout)
-            if html_result is not None:
-                return html_result
+            result = _extract_html_or_api(resolved_url, timeout)
+            if result is not None:
+                return result
 
         if yt_dlp is not None:
             try:
-                return _extract_via_ytdlp(resolved_url, timeout)
+                ydl_result = _extract_via_ytdlp(resolved_url, timeout)
+                # yt-dlp often reports a TikTok photo slideshow as audio_only on /video/<id>;
+                # verify via HTML/API before returning audio_only.
+                if ydl_result["type"] == "audio_only" and httpx is not None and not is_photo:
+                    fallback = _extract_html_or_api(resolved_url, timeout)
+                    if fallback is not None and fallback["images"]:
+                        return fallback
+                return ydl_result
             except (MediaNotFoundError, MediaTimeoutError):
                 raise
             except Exception as ydl_exc:
                 if httpx is not None and not is_photo:
-                    html_result = _extract_via_html(resolved_url, timeout)
-                    if html_result is not None:
-                        return html_result
+                    fallback = _extract_html_or_api(resolved_url, timeout)
+                    if fallback is not None:
+                        return fallback
                 raise ydl_exc
 
         if httpx is not None:
-            html_result = _extract_via_html(resolved_url, timeout)
-            if html_result is not None:
-                return html_result
+            result = _extract_html_or_api(resolved_url, timeout)
+            if result is not None:
+                return result
             raise MediaNotFoundError("No downloadable media found in TikTok page.")
 
         raise MediaUpstreamError("No media extractor available.")

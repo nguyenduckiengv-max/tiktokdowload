@@ -51,9 +51,22 @@ def _make_fake_ytdlp(info=None, error=None, captured_opts=None, captured_urls=No
     return SimpleNamespace(YoutubeDL=factory)
 
 
-def _make_fake_httpx(status_code=200, text="", error=None, captured=None):
+def _make_fake_httpx(responses=None, error=None, captured=None):
+    """Build a fake httpx module; responses maps URL substring -> (status_code, text, json_data)."""
+
     class _FakeTimeoutException(Exception):
         pass
+
+    class _FakeResponse:
+        def __init__(self, status_code=200, text="", json_data=None):
+            self.status_code = status_code
+            self.text = text
+            self._json_data = json_data
+
+        def json(self):
+            if self._json_data is None:
+                raise ValueError("No JSON")
+            return self._json_data
 
     class _FakeClient:
         def __init__(self, **kwargs):
@@ -66,12 +79,18 @@ def _make_fake_httpx(status_code=200, text="", error=None, captured=None):
         def __exit__(self, exc_type, exc, tb):
             return False
 
-        def get(self, url):
+        def get(self, url, **kwargs):
             if captured is not None:
-                captured["url"] = url
+                captured.setdefault("requests", []).append((url, kwargs))
             if error is not None:
                 raise error
-            return SimpleNamespace(status_code=status_code, text=text)
+            if callable(responses):
+                return _FakeResponse(*responses(url, kwargs))
+            if isinstance(responses, dict):
+                for key, val in responses.items():
+                    if key in url:
+                        return _FakeResponse(*val)
+            return _FakeResponse(status_code=200, text="", json_data=None)
 
     return SimpleNamespace(Client=_FakeClient, TimeoutException=_FakeTimeoutException)
 
@@ -103,7 +122,7 @@ class TestMediaExtractor(unittest.TestCase):
             '</head><body></body></html>'
         )
         captured = {}
-        fake_httpx = _make_fake_httpx(status_code=200, text=html, captured=captured)
+        fake_httpx = _make_fake_httpx(responses={"tiktok.com": (200, html, None)}, captured=captured)
         with patch.object(media_extractor, "httpx", fake_httpx), patch.object(media_extractor, "yt_dlp", None):
             result = extract_media("https://www.tiktok.com/@user/photo/777", timeout=9.0)
 
@@ -119,6 +138,79 @@ class TestMediaExtractor(unittest.TestCase):
                     "https://cdn.tiktok.com/slide2.jpg",
                 ],
                 "audio_url": "https://cdn.tiktok.com/bgm.mp3",
+                "error": None,
+            },
+        )
+
+    def test_extract_slideshow_when_ytdlp_returns_audio_only_on_video_url(self):
+        ytdlp_info = {
+            "title": "Slideshow Sound",
+            "ext": "mp3",
+            "vcodec": "none",
+            "url": "https://cdn.tiktok.com/sound_only.mp3",
+        }
+        tikwm_json = {
+            "code": 0,
+            "data": {
+                "title": "Real Photo Slideshow",
+                "images": [
+                    "https://p16-common-sign.tiktokcdn-us.com/img1.jpeg",
+                    "https://p16-common-sign.tiktokcdn-us.com/img2.jpeg",
+                ],
+                "music": "https://v19-perf.tiktokcdn-us.com/bgm.mp3",
+            },
+        }
+        fake_httpx = _make_fake_httpx(
+            responses={
+                "tikwm.com": (200, "", tikwm_json),
+                "tiktok.com": (200, "<html></html>", None),
+            }
+        )
+        with (
+            patch.object(media_extractor, "httpx", fake_httpx),
+            patch.object(media_extractor, "yt_dlp", _make_fake_ytdlp(info=ytdlp_info)),
+        ):
+            result = extract_media("https://www.tiktok.com/@user/video/888", timeout=10.0)
+
+        self.assertEqual(
+            result,
+            {
+                "type": "slideshow",
+                "title": "Real Photo Slideshow",
+                "images": [
+                    "https://p16-common-sign.tiktokcdn-us.com/img1.jpeg",
+                    "https://p16-common-sign.tiktokcdn-us.com/img2.jpeg",
+                ],
+                "audio_url": "https://v19-perf.tiktokcdn-us.com/bgm.mp3",
+                "error": None,
+            },
+        )
+
+    def test_extract_slideshow_via_tikwm_api_when_html_empty(self):
+        tikwm_json = {
+            "code": 0,
+            "data": {
+                "title": "API Slideshow",
+                "images": ["https://p16-sign.tiktokcdn-us.com/p1.jpeg"],
+                "music_info": {"play": "https://v19.tiktokcdn-us.com/m1.mp3"},
+            },
+        }
+        fake_httpx = _make_fake_httpx(
+            responses={
+                "tikwm.com": (200, "", tikwm_json),
+                "tiktok.com": (200, "<html>challenge</html>", None),
+            }
+        )
+        with patch.object(media_extractor, "httpx", fake_httpx), patch.object(media_extractor, "yt_dlp", None):
+            result = extract_media("https://www.tiktok.com/@user/photo/999", timeout=11.0)
+
+        self.assertEqual(
+            result,
+            {
+                "type": "slideshow",
+                "title": "API Slideshow",
+                "images": ["https://p16-sign.tiktokcdn-us.com/p1.jpeg"],
+                "audio_url": "https://v19.tiktokcdn-us.com/m1.mp3",
                 "error": None,
             },
         )
@@ -171,7 +263,7 @@ class TestMediaExtractor(unittest.TestCase):
             "vcodec": "none",
             "url": "https://cdn.tiktok.com/sound.mp3",
         }
-        with patch.object(media_extractor, "yt_dlp", _make_fake_ytdlp(info=info)):
+        with patch.object(media_extractor, "httpx", None), patch.object(media_extractor, "yt_dlp", _make_fake_ytdlp(info=info)):
             result = extract_media("https://www.tiktok.com/@user/video/111")
 
         self.assertEqual(
@@ -193,7 +285,7 @@ class TestMediaExtractor(unittest.TestCase):
                 {"url": "https://cdn.tiktok.com/audio.m4a", "vcodec": "none", "acodec": "aac", "abr": 128},
             ],
         }
-        with patch.object(media_extractor, "yt_dlp", _make_fake_ytdlp(info=info)):
+        with patch.object(media_extractor, "httpx", None), patch.object(media_extractor, "yt_dlp", _make_fake_ytdlp(info=info)):
             result = extract_media("https://www.tiktok.com/@user/video/222")
 
         self.assertEqual(result["type"], "video")
