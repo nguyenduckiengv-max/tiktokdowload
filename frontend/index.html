@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TikTok Photo &amp; Audio Downloader</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main class="container">
+    <header class="hero">
+      <div class="logo-mark" aria-hidden="true">♪</div>
+      <h1>TikTok Photo &amp; Audio Downloader</h1>
+      <p class="subtitle">Tải ảnh slideshow gốc (không watermark) và audio MP3 từ liên kết TikTok</p>
+    </header>
+
+    <section class="card search-card" aria-label="Nhập liên kết TikTok">
+      <form id="extract-form" novalidate>
+        <label for="url-input" class="input-label">Liên kết TikTok</label>
+        <div class="input-row">
+          <input
+            id="url-input"
+            name="url"
+            type="url"
+            inputmode="url"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Dán link TikTok tại đây (vd: https://www.tiktok.com/@user/photo/...)"
+            required
+          />
+          <button type="button" id="clear-btn" class="btn btn-secondary" hidden aria-label="Xóa liên kết">
+            Xóa
+          </button>
+          <button type="submit" id="submit-btn" class="btn btn-primary">
+            <span class="spinner" id="submit-spinner" aria-hidden="true" hidden></span>
+            <span id="submit-text">Lấy dữ liệu</span>
+          </button>
+        </div>
+      </form>
+    </section>
+
+    <div id="error-banner" class="error-banner" role="alert" aria-live="polite" hidden>
+      <span class="error-icon" aria-hidden="true">!</span>
+      <p id="error-message"></p>
+    </div>
+
+    <section id="result-card" class="card result-card" aria-live="polite" hidden>
+      <div class="result-header">
+        <div class="result-meta">
+          <span id="media-badge" class="badge"></span>
+          <h2 id="result-title" class="result-title"></h2>
+        </div>
+        <div class="result-actions">
+          <button type="button" id="download-mp3-btn" class="btn btn-accent" disabled hidden>
+            Tải Audio (.mp3)
+          </button>
+          <button type="button" id="download-zip-btn" class="btn btn-primary" disabled hidden>
+            Tải tất cả (.zip)
+          </button>
+        </div>
+      </div>
+
+      <div id="audio-section" class="media-section" hidden>
+        <h3 class="section-title">Nghe trước Audio</h3>
+        <audio id="audio-player" controls preload="metadata"></audio>
+      </div>
+
+      <div id="images-section" class="media-section" hidden>
+        <div class="section-header">
+          <h3 class="section-title">Danh sách ảnh</h3>
+          <span id="image-count" class="count-pill"></span>
+        </div>
+        <div id="image-grid" class="image-grid"></div>
+      </div>
+
+      <p id="empty-media-note" class="empty-note" hidden>
+        Không tìm thấy ảnh hoặc audio khả dụng cho bài viết này.
+      </p>
+    </section>
+
+    <footer class="footer">
+      <p>Chỉ hỗ trợ các liên kết công khai từ TikTok.</p>
+    </footer>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
