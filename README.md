@@ -1,2 +1,2 @@
 # tiktokdowload
-Public HTTPS (trên mạng): https://cd13f76438350a.app.lhr.life
+Public HTTPS (trên mạng):https://hull-wind-ross-prizes.trycloudflare.com/
